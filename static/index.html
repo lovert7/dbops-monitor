@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dbops-monitor dashboard</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 2rem auto; max-width: 720px; padding: 0 1rem; }
+  h1 { margin-bottom: .2rem; }
+  #overall { font-size: 1.2rem; font-weight: bold; margin: 1rem 0; }
+  ul { list-style: none; padding: 0; }
+  li { display: flex; justify-content: space-between; padding: .6rem .8rem;
+       margin-bottom: .4rem; border-radius: 6px; background: #f3f4f6; }
+  .badge { font-weight: bold; padding: 0 .6rem; border-radius: 4px; color: #fff; }
+  .ok { background: #1a7f37; } .warn { background: #b45309; }
+  .fail { background: #b91c1c; } .unknown { background: #6b7280; }
+  #meta { color: #555; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>dbops-monitor</h1>
+<div id="meta">Refreshes every 30 seconds</div>
+<div id="overall">Loading...</div>
+<ul id="checks"></ul>
+<div id="pool" class="meta"></div>
+
+<script>
+const LABELS = { ok: "OK", warn: "WARNING", fail: "FAILED" };
+
+async function refresh() {
+  const overall = document.getElementById("overall");
+  const list = document.getElementById("checks");
+  try {
+    const res = await fetch("/health");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+
+    overall.textContent = "Overall: " + (LABELS[data.status] || "UNKNOWN");
+    list.innerHTML = "";
+    for (const [name, status] of Object.entries(data.checks)) {
+      const li = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = name;
+      const badge = document.createElement("span");
+      badge.className = "badge " + (LABELS[status] ? status : "unknown");
+      badge.textContent = LABELS[status] || "UNKNOWN";
+      li.append(label, badge);
+      list.appendChild(li);
+    }
+    document.getElementById("pool").textContent =
+      "Pool: " + JSON.stringify(data.pool);
+    document.getElementById("meta").textContent =
+      "Last updated " + new Date().toLocaleTimeString() + " (refreshes every 30 seconds)";
+  } catch (err) {
+    overall.textContent = "Cannot reach the API: " + err.message;
+    list.innerHTML = "";
+  }
+}
+
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>
