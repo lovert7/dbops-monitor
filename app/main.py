@@ -1,4 +1,7 @@
+from pathlib import Path
+
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -42,3 +45,8 @@ def latest_backup(db: Session = Depends(get_db)):
 @app.post("/checks/run", response_model=RunOut, status_code=201)
 def run_checks(db: Session = Depends(get_db)):
     return RunOut(created=collectors.run_all(db))
+
+
+# Dashboard: static page served at / (mounted last so the API routes above win)
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
