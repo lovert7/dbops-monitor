@@ -1,4 +1,7 @@
-"""Collectors: adapt your Week 4 checks so each one writes CheckResult rows."""
+"""Collectors: each check writes CheckResult rows."""
+import os
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 
@@ -12,6 +15,26 @@ SEVERITY = {"ok": "info", "warn": "warning", "fail": "critical"}
 SKIP_TABLES = {"alembic_version", "check_results"}
 
 
+# ---- pure check logic (unit-tested with parametrize) -------------------------
+def classify_percent(pct: float) -> str:
+    """Usage percentage -> status. Below 70 ok, 70 to 89.99 warn, 90 and above fail."""
+    if pct < 70:
+        return "ok"
+    if pct < 90:
+        return "warn"
+    return "fail"
+
+
+def classify_backup_age(hours: float) -> str:
+    """Hours since the last good backup -> status (26h and 48h limits)."""
+    if hours < 26:
+        return "ok"
+    if hours < 48:
+        return "warn"
+    return "fail"
+
+
+# ---- helpers -----------------------------------------------------------------
 def _save(db: Session, name, target, status, value=None, message=None) -> CheckResult:
     row = CheckResult(
         name=name, target=target, status=status,
@@ -21,6 +44,7 @@ def _save(db: Session, name, target, status, value=None, message=None) -> CheckR
     return row
 
 
+# ---- checks ------------------------------------------------------------------
 def check_database_up(db: Session) -> list[CheckResult]:
     try:
         db.execute(text("SELECT 1"))
@@ -34,8 +58,7 @@ def check_connections(db: Session) -> list[CheckResult]:
         used = db.execute(text("SELECT count(*) FROM pg_stat_activity")).scalar_one()
         limit = int(db.execute(text("SHOW max_connections")).scalar_one())
         pct = 100.0 * used / limit
-        status = "ok" if pct < 70 else "warn" if pct < 90 else "fail"
-        return [_save(db, "connections", "primary", status, pct,
+        return [_save(db, "connections", "primary", classify_percent(pct), pct,
                       f"{used}/{limit} connections in use")]
     used = pool_status().get("checked_out", 0)
     return [_save(db, "connections", "primary", "ok", float(used),
@@ -70,11 +93,35 @@ def check_backup_age(db: Session) -> list[CheckResult]:
     if last.tzinfo is None:
         last = last.replace(tzinfo=timezone.utc)
     hours = (datetime.now(timezone.utc) - last).total_seconds() / 3600
-    status = "ok" if hours < 26 else "warn" if hours < 48 else "fail"
-    return [_save(db, "backup_age", "latest", status, hours, f"Last backup {hours:.1f}h ago")]
+    return [_save(db, "backup_age", "latest", classify_backup_age(hours), hours,
+                  f"Last backup {hours:.1f}h ago")]
 
 
-CHECKS = [check_database_up, check_connections, check_table_sizes, check_backup_age]
+def check_disk_usage(db: Session) -> list[CheckResult]:
+    path = os.getenv("DISK_PATH", ".")
+    usage = shutil.disk_usage(path)
+    pct = 100.0 * usage.used / usage.total
+    return [_save(db, "disk", path, classify_percent(pct), pct, f"{pct:.1f}% of disk used")]
+
+
+def check_db_service(db: Session) -> list[CheckResult]:
+    """Runs a status command (default pg_isready); exit code 0 means the service is up."""
+    cmd = os.getenv("DB_STATUS_CMD", "pg_isready")
+    try:
+        result = subprocess.run([cmd], capture_output=True, text=True, timeout=10)
+    except FileNotFoundError:
+        return [_save(db, "db_service", cmd, "warn", None, f"{cmd} not installed")]
+    except subprocess.TimeoutExpired:
+        return [_save(db, "db_service", cmd, "fail", None, f"{cmd} timed out")]
+    status = "ok" if result.returncode == 0 else "fail"
+    return [_save(db, "db_service", cmd, status, float(result.returncode),
+                  (result.stdout or result.stderr).strip())]
+
+
+CHECKS = [
+    check_database_up, check_connections, check_table_sizes,
+    check_backup_age, check_disk_usage, check_db_service,
+]
 
 
 def run_all(db: Session) -> int:
